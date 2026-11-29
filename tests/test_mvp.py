@@ -180,6 +180,22 @@ inline = { command = "SAMPLE_PRIVATE", enabled_tools = ["t"] }
         ])
         self.assertNotIn("SAMPLE_PRIVATE", render(result))
 
+    def test_vscode_duplicate_details(self):
+        from agentpassport.json_document import load_document
+        _, locations, _ = load_document(
+            '{"servers": {"docs": {"command": "a", "tools": ["t"]},\n"docs": {"url": "u"}}}',
+            comments=True, allow_duplicates=True)
+        self.assertEqual(locations, {"": 1, "/servers": 1, "/servers/docs": 2, "/servers/docs/url": 2})
+        self.write(".vscode/mcp.json", '{"servers": {"a": {}, "a": {}, "b": {}, "b": {}}}')
+        self.assertEqual(scan(self.root).diagnostics, [
+            (".vscode/mcp.json", "重複キー（1 行）。VS Code と同じく後の値を採用"),
+        ])
+        # A file that fails after duplicates must not claim the value was adopted.
+        self.write(".vscode/mcp.json", '{"servers": {}, "servers": []}')
+        diagnostics = scan(self.root).diagnostics
+        self.assertEqual(len(diagnostics), 1)
+        self.assertIn("ValueError", diagnostics[0][1])
+
     def test_hostile_jsonc_is_rejected(self):
         # Regression guard: this input took minutes when each unterminated
         # quote rescanned to the end. It normally finishes well under a

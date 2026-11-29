@@ -120,20 +120,21 @@ def _mcp(data: dict, path: str, result: Scan) -> None:
 
 def _configuration(text: str, path: str, result: Scan) -> None:
     if path.endswith(".toml"):
-        data, locations = tomllib.loads(text), toml_locations(text)
+        data, locations, duplicates = tomllib.loads(text), toml_locations(text), []
     else:
         vscode = path == ".vscode/mcp.json"
         data, locations, duplicates = load_document(text, comments=vscode, allow_duplicates=vscode)
-        if duplicates:
-            # Report lines only: member names may themselves be sensitive.
-            lines = "、".join(f"{line} 行" for line in duplicates[:10])
-            more = " ほか" if len(duplicates) > 10 else ""
-            result.diagnostics.append((path, f"重複キー（{lines}{more}）。VS Code と同じく後の値を採用"))
     start = len(result.findings)
     if path in SETTINGS:
         _settings(data, path, result)
     else:
         _mcp(data, path, result)
+    if duplicates:
+        # Added only after the file was used. Lines only: names may be sensitive.
+        unique = list(dict.fromkeys(duplicates))
+        lines = "、".join(f"{line} 行" for line in unique[:10])
+        more = " ほか" if len(unique) > 10 else ""
+        result.diagnostics.append((path, f"重複キー（{lines}{more}）。VS Code と同じく後の値を採用"))
     for index in range(start, len(result.findings)):
         finding = result.findings[index]
         line = locations.get(finding.location)

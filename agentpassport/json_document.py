@@ -47,6 +47,19 @@ def _jsonc(text: str) -> str:
     return "".join(parts)
 
 
+def _resolves(data: object, pointer: str) -> bool:
+    """Return whether a JSON pointer names a value in the decoded data."""
+    for part in pointer.split("/")[1:]:
+        part = part.replace("~1", "/").replace("~0", "~")
+        if isinstance(data, dict) and part in data:
+            data = data[part]
+        elif isinstance(data, list) and part.isdigit() and int(part) < len(data):
+            data = data[int(part)]
+        else:
+            return False
+    return True
+
+
 def load_document(text: str, *, comments: bool = False, allow_duplicates: bool = False,
                   ) -> tuple[dict, dict[str, int], list[int]]:
     """Decode a JSON object and index source lines by JSON pointer.
@@ -94,4 +107,8 @@ def load_document(text: str, *, comments: bool = False, allow_duplicates: bool =
         locations[pointer] = bisect_right(line_breaks, anchor) + 1
         if token in ("{", "["):
             stack.append([pointer, token == "{", 0, set()])
+    if duplicates:
+        # A later duplicate replaces the earlier value, so drop lines of
+        # descendants that only the discarded value had.
+        locations = {pointer: line for pointer, line in locations.items() if _resolves(data, pointer)}
     return data, locations, duplicates
