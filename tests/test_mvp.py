@@ -160,11 +160,17 @@ inline = { command = "SAMPLE_PRIVATE", enabled_tools = ["t"] }
 
     def test_hostile_jsonc_is_rejected(self):
         # Regression guard: this input took minutes when each unterminated
-        # quote rescanned to the end. No wall-clock assertion, to stay stable.
+        # quote rescanned to the end. It normally finishes well under a
+        # second; the generous subprocess timeout fails a quadratic regression
+        # without making the test sensitive to ordinary CI load.
         self.write(".vscode/mcp.json", '\\"' * 200_000)
         self.write("mcp.json", "/*a" * 150_000)
-        result = scan(self.root)
-        self.assertEqual({path for path, _ in result.diagnostics}, {".vscode/mcp.json", "mcp.json"})
+        code = ("import sys; from pathlib import Path; from agentpassport.scanner import scan; "
+                "print(sorted(path for path, _ in scan(Path(sys.argv[1])).diagnostics))")
+        completed = subprocess.run([sys.executable, "-c", code, str(self.root)], cwd=PROJECT,
+                                   capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), "['.vscode/mcp.json', 'mcp.json']")
 
     def test_deep_json_nesting_keeps_findings(self):
         depth = 3_000  # Deeper than Python's default recursion limit
@@ -189,9 +195,9 @@ args = [
 enabled_tools = ["t"] # "u"
 """)
         result = scan(self.root)
-        self.assertEqual({f.location for f in result.findings}, {
+        self.assertEqual(sorted(f.location for f in result.findings), [
             "1 行 · /mcp_servers/a", "6 行 · /mcp_servers/a/enabled_tools/0",
-        })
+        ])
         from agentpassport.toml_document import toml_locations
         self.assertNotIn("/mcp_servers/a/enabled_tools/1",
                          toml_locations('[mcp_servers.a]\nenabled_tools = ["t"] # "u"\n'))
