@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -28,10 +29,10 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(result.diagnostics, [])
         self.assertEqual({(f.name, f.path, f.location) for f in result.findings}, {
             ("reader.agent.md", ".github/agents/reader.agent.md", "ファイル名"),
-            ("docs", ".mcp.json", "/mcpServers/docs"),
-            ("docs", ".codex/config.toml", "/mcp_servers/docs"),
-            ("docs / read_document", ".codex/config.toml", "/mcp_servers/docs/enabled_tools/0"),
-            ("docs / write_document", ".codex/config.toml", "/mcp_servers/docs/disabled_tools/0"),
+            ("docs", ".mcp.json", "1 行 · /mcpServers/docs"),
+            ("docs", ".codex/config.toml", "1 行 · /mcp_servers/docs"),
+            ("docs / read_document", ".codex/config.toml", "4 行 · /mcp_servers/docs/enabled_tools/0"),
+            ("docs / write_document", ".codex/config.toml", "5 行 · /mcp_servers/docs/disabled_tools/0"),
             ("agents.Agent", "demo.py", "6 行"),
             ("read_document", "demo.py", "10 行"),
         })
@@ -64,18 +65,107 @@ raise RuntimeError("source must never execute")
         self.assertEqual([f.name for f in scan(self.root).findings], ["agents.Agent", "read_one"])
 
     def test_exclusion_size_malformed_and_escaping(self):
-        hidden = self.write(".env/must_skip.py", "from agents import Agent\nAgent()")
+        self.write(".env/must_skip.py", "from agents import Agent\nAgent()")
         self.write("secrets/must_skip.py", "from agents import Agent\nAgent()")
-        (self.root / "linked.py").symlink_to(hidden)
-        (self.root / "linked-dir").symlink_to(hidden.parent, target_is_directory=True)
         self.write(".mcp.json", '{"mcpServers":{},"mcpServers":{}}')
-        self.write("bad<file.py", "not python!")
+        self.write("bad&file.py", "not python!")
         self.write("large.py", "#" * (512 * 1024 + 1))
         result = scan(self.root)
         self.assertEqual(result.findings, [])
         self.assertEqual({path for path, _ in result.diagnostics},
-                         {".mcp.json", "bad<file.py", "large.py"})
-        self.assertIn("bad&lt;file.py", render(result))
+                         {".mcp.json", "bad&file.py", "large.py"})
+        self.assertIn("bad&amp;file.py", render(result))
+
+    def test_symlinks_are_skipped(self):
+        hidden = self.write(".env/must_skip.py", "from agents import Agent\nAgent()")
+        try:
+            (self.root / "linked.py").symlink_to(hidden)
+            (self.root / "linked-dir").symlink_to(hidden.parent, target_is_directory=True)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                self.skipTest("Windows symlink privilege unavailable")
+            raise
+        self.assertEqual(scan(self.root).findings, [])
+
+    def test_jsonc_preserves_source_lines_and_string_literals(self):
+        self.write(".vscode/mcp.json", """{
+  // comment
+  "servers": {
+    /* next is on line six
+       even after normalization */
+    "docs": {"url": "https://example.invalid/SAMPLE_PRIVATE",},
+    "local": {"command": "literal/*text*/",},
+  },
+}
+""")
+        self.write(".claude/settings.json", """{
+  "permissions": {
+    "deny": [
+      "mcp__docs__write"
+    ]
+  }
+}
+""")
+        result = scan(self.root)
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual({item.location for item in result.findings}, {
+            "6 行 · /servers/docs", "7 行 · /servers/local", "4 行 · /permissions/deny/0",
+        })
+        self.assertNotIn("SAMPLE_PRIVATE", render(result))
+
+    def test_invalid_jsonc_and_strict_json_are_rejected(self):
+        self.write(".vscode/mcp.json", '{"servers": {,}}')
+        self.write(".mcp.json", '{"mcpServers": {},}')
+        result = scan(self.root)
+        self.assertEqual(result.findings, [])
+        self.assertEqual({path for path, _ in result.diagnostics},
+                         {".vscode/mcp.json", ".mcp.json"})
+        self.write(".vscode/mcp.json", '{"servers": {"docs": {}, "docs": {}}}')
+        self.assertEqual(len(scan(self.root).diagnostics), 2)
+        for text in ('{"servers": {}} /* unterminated', '{"servers": {}} /*/'):
+            self.write(".vscode/mcp.json", text)
+            self.assertIn(".vscode/mcp.json", {path for path, _ in scan(self.root).diagnostics})
+
+    def test_toml_lines_only_when_unambiguous(self):
+        self.write(".codex/config.toml", """# header
+[mcp_servers."a.b"]
+url = "https://example.invalid/SAMPLE_PRIVATE"
+enabled_tools = [
+  "first",
+]
+disabled_tools = ["x", 'y'] # note
+
+[mcp_servers."a.b".env]
+enabled_tools = ["not_a_server_field"]
+
+[other]
+enabled_tools = ["ignored"]
+
+[mcp_servers]
+inline = { command = "SAMPLE_PRIVATE", enabled_tools = ["t"] }
+""")
+        result = scan(self.root)
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual({(f.name, f.location) for f in result.findings}, {
+            ("a.b", "2 行 · /mcp_servers/a.b"),
+            ("a.b / first", "/mcp_servers/a.b/enabled_tools/0"),
+            ("a.b / x", "7 行 · /mcp_servers/a.b/disabled_tools/0"),
+            ("a.b / y", "7 行 · /mcp_servers/a.b/disabled_tools/1"),
+            ("inline", "/mcp_servers/inline"),
+            ("inline / t", "/mcp_servers/inline/enabled_tools/0"),
+        })
+        self.assertNotIn("SAMPLE_PRIVATE", render(result))
+        self.write(".codex/config.toml", '[mcp_servers.docs]\ncommand = """\n[mcp_servers.docs]\n"""\n')
+        self.assertEqual([f.location for f in scan(self.root).findings], ["/mcp_servers/docs"])
+
+    def test_hostile_jsonc_is_rejected_quickly(self):
+        # Previously quadratic: each unterminated quote rescanned to the end.
+        self.write(".vscode/mcp.json", '\\"' * 200_000)
+        self.write("mcp.json", "/*a" * 150_000)
+        started = time.monotonic()
+        result = scan(self.root)
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual({path for path, _ in result.diagnostics}, {".vscode/mcp.json", "mcp.json"})
 
     def test_file_limit(self):
         for name in ("a.py", "b.py"):

@@ -1,13 +1,15 @@
 """Inspect selected files without importing or running project code."""
 
 import ast
-import json
 import os
 import re
 import stat
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+from .json_document import load_document
+from .toml_document import toml_locations
 
 MAX_BYTES = 512 * 1024
 MAX_FILES = 5_000
@@ -56,23 +58,7 @@ def _read(path: Path) -> str:
     return data.decode("utf-8-sig")
 
 
-def _unique_object(pairs: list) -> dict:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError
-        result[key] = value
-    return result
-
-
-def _invalid_constant(_: str) -> None:
-    raise ValueError
-
-
-def _settings(text: str, path: str, result: Scan) -> None:
-    data = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
-    if not isinstance(data, dict):
-        raise ValueError
+def _settings(data: dict, path: str, result: Scan) -> None:
     permissions = data.get("permissions", {})
     if not isinstance(permissions, dict):
         raise ValueError
@@ -87,12 +73,8 @@ def _settings(text: str, path: str, result: Scan) -> None:
                                                path, f"/permissions/{key}/{index}"))
 
 
-def _mcp(text: str, path: str, result: Scan) -> None:
+def _mcp(data: dict, path: str, result: Scan) -> None:
     is_toml = path.endswith(".toml")
-    data = (tomllib.loads(text) if is_toml else
-            json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant))
-    if not isinstance(data, dict):
-        raise ValueError
     key = CONFIGS[path]
     servers = data.get(key, {})
     if not isinstance(servers, dict):
@@ -134,6 +116,23 @@ def _mcp(text: str, path: str, result: Scan) -> None:
                                                    path, f"{location}/{index}"))
                 else:
                     result.diagnostics.append((path, f"{location}/{index} の識別子を省略"))
+
+
+def _configuration(text: str, path: str, result: Scan) -> None:
+    if path.endswith(".toml"):
+        data, locations = tomllib.loads(text), toml_locations(text)
+    else:
+        data, locations = load_document(text, comments=path == ".vscode/mcp.json")
+    start = len(result.findings)
+    if path in SETTINGS:
+        _settings(data, path, result)
+    else:
+        _mcp(data, path, result)
+    for index in range(start, len(result.findings)):
+        finding = result.findings[index]
+        line = locations.get(finding.location)
+        if line is not None:  # Omit rather than guess an unmapped line.
+            result.findings[index] = replace(finding, location=f"{line} 行 · {finding.location}")
 
 
 def _symbol(expr: ast.expr, imports: dict[str, str]) -> str:
@@ -249,10 +248,8 @@ def scan(root: Path) -> Scan:
                 count += 1
                 if definition:
                     result.findings.append(Finding("エージェント定義", filename, definition, path, "ファイル名"))
-                elif path in CONFIGS:
-                    _mcp(_read(file), path, result)
-                elif path in SETTINGS:
-                    _settings(_read(file), path, result)
+                elif path in CONFIGS or path in SETTINGS:
+                    _configuration(_read(file), path, result)
                 else:
                     _python(_read(file), path, result)
             except (SyntaxError, ValueError, RecursionError, OSError, OverflowError) as error:
