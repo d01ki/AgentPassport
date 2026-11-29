@@ -135,7 +135,7 @@ def _configuration(text: str, path: str, result: Scan) -> None:
             _mcp(data, path, result)
     except ValueError:
         if unique:  # Explain that a later duplicate may have hidden a valid value.
-            result.diagnostics.append((path, f"重複キー（{lines}）の後の値で形式が非対応"))
+            result.diagnostics.append((path, f"重複キー（{lines}）あり。後の値の採用が原因の可能性"))
         raise
     if unique:
         result.diagnostics.append((path, f"重複キー（{lines}）。VS Code と同じく後の値を採用"))

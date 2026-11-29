@@ -194,9 +194,15 @@ inline = { command = "SAMPLE_PRIVATE", enabled_tools = ["t"] }
         self.write(".vscode/mcp.json", '{"servers": {}, "servers": []}')
         diagnostics = [message for _, message in scan(self.root).diagnostics]
         self.assertEqual(len(diagnostics), 2)
-        self.assertEqual(diagnostics[0], "重複キー（1 行）の後の値で形式が非対応")
+        self.assertEqual(diagnostics[0], "重複キー（1 行）あり。後の値の採用が原因の可能性")
         self.assertIn("ValueError", diagnostics[1])
-        self.assertFalse(any("採用" in message for message in diagnostics))
+        self.assertFalse(any("後の値を採用" in message for message in diagnostics))
+        # More than ten duplicate lines are capped on both paths.
+        repeated = "".join(f'"inputs": [],\n' for _ in range(12))
+        expected = "、".join(f"{line} 行" for line in range(3, 13)) + " ほか"
+        for servers, suffix in (("{}", "。VS Code と同じく後の値を採用"), ("[]", "あり。後の値の採用が原因の可能性")):
+            self.write(".vscode/mcp.json", "{\n" + repeated + f'"servers": {servers}}}')
+            self.assertEqual(scan(self.root).diagnostics[0], (".vscode/mcp.json", f"重複キー（{expected}）{suffix}"))
         # Discarded values whose keys look like indexes must not break cleanup.
         for discarded in ('{"\u00b2": 1}', '{"01": 1}'):
             _, locations, _ = load_document(
