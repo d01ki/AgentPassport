@@ -1,0 +1,38 @@
+# Runs the verification commands documented in CLAUDE.md.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Minimum supported version from docs/requirements.md, and latest.
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Syntax
+        run: python -m compileall -q agentpassport tests
+      - name: Unit and integration tests
+        run: python -m unittest discover -s tests -v
+      - name: Whitespace
+        # Compare against the empty tree so every tracked file is checked.
+        run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
+      - name: Sample report
+        run: |
+          report_dir="$(mktemp -d)"
+          python -m agentpassport examples/sample -o "$report_dir/agentpassport-report.html"
