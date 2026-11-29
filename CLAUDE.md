@@ -42,6 +42,7 @@ Run from the repository root:
 - Syntax: `python3 -m compileall -q agentpassport tests`
 - Unit/integration tests: `python3 -m unittest discover -s tests -v`
 - Review: `git diff --check` and inspect new files for unintended changes and secrets. Runtime dependencies are standard-library only.
+- CI: `.github/workflows/checks.yml` runs the same checks on Python 3.11 and 3.14.
 
 ## Definition of done
 - Acceptance criteria addressed
