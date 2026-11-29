@@ -6,7 +6,7 @@
 | --- | --- |
 | ソース入力 | 通常のディレクトリと、既にクローン済みの GitHub リポジトリを同じコマンドで解析できる |
 | エージェント発見 | GitHub Copilot と Claude Code のカスタムエージェント定義、Python の代表的なエージェント利用を表示する |
-| MCP 設定 | .mcp.json、mcp.json、.vscode/mcp.json、.codex/config.toml の対応形式からサーバーと接続方式の手掛かりを抽出する |
+| MCP 設定 | .mcp.json、mcp.json、.vscode/mcp.json、.codex/config.toml の対応形式からサーバーと接続方式の手掛かりを抽出する。.vscode/mcp.json は JSONC とし、重複キーは後の値を採用して行番号を診断する。その他の JSON の重複キーは解析不能とする |
 | 権限 | Codex と Claude Code の対応設定のツール許可・制限の宣言、Python の MCP ツール登録を根拠付きで表示する。すべての実効権限は未検証とする |
 | 根拠 | 相対ファイルパスと、Python・JSON・JSONC・TOML の行番号、または設定内の位置を表示する。行を一意に特定できない場合は推測せず位置のみ表示する |
 | 安全性 | オフラインで解析し、対象コードや MCP を実行しない。認証情報を含みうる接続値・引数・環境変数値・本文はレポートに転記しない |

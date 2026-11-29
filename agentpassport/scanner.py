@@ -120,14 +120,25 @@ def _mcp(data: dict, path: str, result: Scan) -> None:
 
 def _configuration(text: str, path: str, result: Scan) -> None:
     if path.endswith(".toml"):
-        data, locations = tomllib.loads(text), toml_locations(text)
+        data, locations, duplicates = tomllib.loads(text), toml_locations(text), []
     else:
-        data, locations = load_document(text, comments=path == ".vscode/mcp.json")
+        vscode = path == ".vscode/mcp.json"
+        data, locations, duplicates = load_document(text, comments=vscode, allow_duplicates=vscode)
+    # Duplicate notes list lines only: member names may be sensitive.
+    unique = list(dict.fromkeys(duplicates))
+    lines = "、".join(f"{line} 行" for line in unique[:10]) + (" ほか" if len(unique) > 10 else "")
     start = len(result.findings)
-    if path in SETTINGS:
-        _settings(data, path, result)
-    else:
-        _mcp(data, path, result)
+    try:
+        if path in SETTINGS:
+            _settings(data, path, result)
+        else:
+            _mcp(data, path, result)
+    except ValueError:
+        if unique:  # Explain that a later duplicate may have hidden a valid value.
+            result.diagnostics.append((path, f"重複キー（{lines}）あり。後の値の採用が原因の可能性"))
+        raise
+    if unique:
+        result.diagnostics.append((path, f"重複キー（{lines}）。VS Code と同じく後の値を採用"))
     for index in range(start, len(result.findings)):
         finding = result.findings[index]
         line = locations.get(finding.location)

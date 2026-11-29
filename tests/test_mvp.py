@@ -120,8 +120,9 @@ raise RuntimeError("source must never execute")
         self.assertEqual(result.findings, [])
         self.assertEqual({path for path, _ in result.diagnostics},
                          {".vscode/mcp.json", ".mcp.json"})
-        self.write(".vscode/mcp.json", '{"servers": {"docs": {}, "docs": {}}}')
-        self.assertEqual(len(scan(self.root).diagnostics), 2)
+        self.write(".vscode/mcp.json", '{"servers": {"docs": {}}}')
+        self.write(".mcp.json", '{"mcpServers": {"docs": {}, "docs": {}}}')
+        self.assertEqual([path for path, _ in scan(self.root).diagnostics], [".mcp.json"])
         for text in ('{"servers": {}} /* unterminated', '{"servers": {}} /*/'):
             self.write(".vscode/mcp.json", text)
             self.assertIn(".vscode/mcp.json", {path for path, _ in scan(self.root).diagnostics})
@@ -157,6 +158,58 @@ inline = { command = "SAMPLE_PRIVATE", enabled_tools = ["t"] }
         self.assertNotIn("SAMPLE_PRIVATE", render(result))
         self.write(".codex/config.toml", '[mcp_servers.docs]\ncommand = """\n[mcp_servers.docs]\n"""\n')
         self.assertEqual([f.location for f in scan(self.root).findings], ["/mcp_servers/docs"])
+
+    def test_vscode_duplicate_keys_use_last_value(self):
+        self.write(".vscode/mcp.json", """{
+  "servers": {
+    "docs": {"command": "SAMPLE_PRIVATE"},
+    "other": {"command": "x"},
+    "docs": {"url": "https://example.invalid/SAMPLE_PRIVATE"},
+  },
+  "nested": {"a": 1, "b": {"a": 2}},
+}
+""")
+        result = scan(self.root)
+        self.assertEqual(sorted((f.name, f.observation, f.location) for f in result.findings), [
+            ("docs", "URL接続", "5 行 · /servers/docs"),
+            ("other", "ローカルコマンド", "4 行 · /servers/other"),
+        ])
+        # Only the sibling repeat is reported; "a" in another object is not.
+        self.assertEqual(result.diagnostics, [
+            (".vscode/mcp.json", "重複キー（5 行）。VS Code と同じく後の値を採用"),
+        ])
+        self.assertNotIn("SAMPLE_PRIVATE", render(result))
+
+    def test_vscode_duplicate_details(self):
+        from agentpassport.json_document import load_document
+        _, locations, _ = load_document(
+            '{"servers": {"docs": {"command": "a", "tools": ["t"]},\n"docs": {"url": "u"}}}',
+            comments=True, allow_duplicates=True)
+        self.assertEqual(locations, {"": 1, "/servers": 1, "/servers/docs": 2, "/servers/docs/url": 2})
+        self.write(".vscode/mcp.json", '{"servers": {"a": {}, "a": {}, "b": {}, "b": {}}}')
+        self.assertEqual(scan(self.root).diagnostics, [
+            (".vscode/mcp.json", "重複キー（1 行）。VS Code と同じく後の値を採用"),
+        ])
+        # A file that fails after duplicates must not claim the value was adopted.
+        self.write(".vscode/mcp.json", '{"servers": {}, "servers": []}')
+        diagnostics = [message for _, message in scan(self.root).diagnostics]
+        self.assertEqual(len(diagnostics), 2)
+        self.assertEqual(diagnostics[0], "重複キー（1 行）あり。後の値の採用が原因の可能性")
+        self.assertIn("ValueError", diagnostics[1])
+        self.assertFalse(any("後の値を採用" in message for message in diagnostics))
+        # More than ten duplicate lines are capped on both paths.
+        repeated = "".join(f'"inputs": [],\n' for _ in range(12))
+        expected = "、".join(f"{line} 行" for line in range(3, 13)) + " ほか"
+        for servers, suffix in (("{}", "。VS Code と同じく後の値を採用"), ("[]", "あり。後の値の採用が原因の可能性")):
+            self.write(".vscode/mcp.json", "{\n" + repeated + f'"servers": {servers}}}')
+            self.assertEqual(scan(self.root).diagnostics[0], (".vscode/mcp.json", f"重複キー（{expected}）{suffix}"))
+        # Discarded values whose keys look like indexes must not break cleanup.
+        for discarded in ('{"\u00b2": 1}', '{"01": 1}'):
+            _, locations, _ = load_document(
+                '{"servers": {"x": %s, "x": [1, 2]}, "docs": {}}' % discarded,
+                comments=True, allow_duplicates=True)
+            self.assertEqual(sorted(locations), [
+                "", "/docs", "/servers", "/servers/x", "/servers/x/0", "/servers/x/1"])
 
     def test_hostile_jsonc_is_rejected(self):
         # Regression guard: this input took minutes when each unterminated
