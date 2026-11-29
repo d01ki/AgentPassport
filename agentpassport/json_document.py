@@ -47,13 +47,18 @@ def _jsonc(text: str) -> str:
     return "".join(parts)
 
 
+# RFC 6901 array index: ASCII digits without leading zeros. str.isdigit would
+# also accept "01" and Unicode digits such as "²" that int() rejects.
+_INDEX = re.compile(r"0|[1-9][0-9]*")
+
+
 def _resolves(data: object, pointer: str) -> bool:
     """Return whether a JSON pointer names a value in the decoded data."""
     for part in pointer.split("/")[1:]:
         part = part.replace("~1", "/").replace("~0", "~")
         if isinstance(data, dict) and part in data:
             data = data[part]
-        elif isinstance(data, list) and part.isdigit() and int(part) < len(data):
+        elif isinstance(data, list) and _INDEX.fullmatch(part) and int(part) < len(data):
             data = data[int(part)]
         else:
             return False

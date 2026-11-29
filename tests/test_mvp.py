@@ -192,9 +192,18 @@ inline = { command = "SAMPLE_PRIVATE", enabled_tools = ["t"] }
         ])
         # A file that fails after duplicates must not claim the value was adopted.
         self.write(".vscode/mcp.json", '{"servers": {}, "servers": []}')
-        diagnostics = scan(self.root).diagnostics
-        self.assertEqual(len(diagnostics), 1)
-        self.assertIn("ValueError", diagnostics[0][1])
+        diagnostics = [message for _, message in scan(self.root).diagnostics]
+        self.assertEqual(len(diagnostics), 2)
+        self.assertEqual(diagnostics[0], "重複キー（1 行）の後の値で形式が非対応")
+        self.assertIn("ValueError", diagnostics[1])
+        self.assertFalse(any("採用" in message for message in diagnostics))
+        # Discarded values whose keys look like indexes must not break cleanup.
+        for discarded in ('{"\u00b2": 1}', '{"01": 1}'):
+            _, locations, _ = load_document(
+                '{"servers": {"x": %s, "x": [1, 2]}, "docs": {}}' % discarded,
+                comments=True, allow_duplicates=True)
+            self.assertEqual(sorted(locations), [
+                "", "/docs", "/servers", "/servers/x", "/servers/x/0", "/servers/x/1"])
 
     def test_hostile_jsonc_is_rejected(self):
         # Regression guard: this input took minutes when each unterminated

@@ -124,17 +124,21 @@ def _configuration(text: str, path: str, result: Scan) -> None:
     else:
         vscode = path == ".vscode/mcp.json"
         data, locations, duplicates = load_document(text, comments=vscode, allow_duplicates=vscode)
+    # Duplicate notes list lines only: member names may be sensitive.
+    unique = list(dict.fromkeys(duplicates))
+    lines = "、".join(f"{line} 行" for line in unique[:10]) + (" ほか" if len(unique) > 10 else "")
     start = len(result.findings)
-    if path in SETTINGS:
-        _settings(data, path, result)
-    else:
-        _mcp(data, path, result)
-    if duplicates:
-        # Added only after the file was used. Lines only: names may be sensitive.
-        unique = list(dict.fromkeys(duplicates))
-        lines = "、".join(f"{line} 行" for line in unique[:10])
-        more = " ほか" if len(unique) > 10 else ""
-        result.diagnostics.append((path, f"重複キー（{lines}{more}）。VS Code と同じく後の値を採用"))
+    try:
+        if path in SETTINGS:
+            _settings(data, path, result)
+        else:
+            _mcp(data, path, result)
+    except ValueError:
+        if unique:  # Explain that a later duplicate may have hidden a valid value.
+            result.diagnostics.append((path, f"重複キー（{lines}）の後の値で形式が非対応"))
+        raise
+    if unique:
+        result.diagnostics.append((path, f"重複キー（{lines}）。VS Code と同じく後の値を採用"))
     for index in range(start, len(result.findings)):
         finding = result.findings[index]
         line = locations.get(finding.location)
