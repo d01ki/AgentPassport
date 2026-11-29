@@ -122,7 +122,13 @@ def _configuration(text: str, path: str, result: Scan) -> None:
     if path.endswith(".toml"):
         data, locations = tomllib.loads(text), toml_locations(text)
     else:
-        data, locations = load_document(text, comments=path == ".vscode/mcp.json")
+        vscode = path == ".vscode/mcp.json"
+        data, locations, duplicates = load_document(text, comments=vscode, allow_duplicates=vscode)
+        if duplicates:
+            # Report lines only: member names may themselves be sensitive.
+            lines = "、".join(f"{line} 行" for line in duplicates[:10])
+            more = " ほか" if len(duplicates) > 10 else ""
+            result.diagnostics.append((path, f"重複キー（{lines}{more}）。VS Code と同じく後の値を採用"))
     start = len(result.findings)
     if path in SETTINGS:
         _settings(data, path, result)

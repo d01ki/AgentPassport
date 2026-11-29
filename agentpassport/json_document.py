@@ -47,11 +47,18 @@ def _jsonc(text: str) -> str:
     return "".join(parts)
 
 
-def load_document(text: str, *, comments: bool = False) -> tuple[dict, dict[str, int]]:
-    """Decode a JSON object and index source lines by JSON pointer."""
+def load_document(text: str, *, comments: bool = False, allow_duplicates: bool = False,
+                  ) -> tuple[dict, dict[str, int], list[int]]:
+    """Decode a JSON object and index source lines by JSON pointer.
+
+    Returns the data, the line of each JSON pointer, and the lines of duplicate
+    object members. Duplicates raise ValueError unless ``allow_duplicates`` is
+    set; then the later member wins, as in VS Code's jsonc-parser.
+    """
     if comments:
         text = _jsonc(text)
-    data = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+    data = json.loads(text, object_pairs_hook=None if allow_duplicates else _unique_object,
+                      parse_constant=_invalid_constant)
     if not isinstance(data, dict):
         raise ValueError
 
@@ -59,7 +66,8 @@ def load_document(text: str, *, comments: bool = False) -> tuple[dict, dict[str,
     # by the C decoder can exceed Python's recursion limit.
     line_breaks = [match.end() for match in re.finditer(r"\r\n|\r|\n", text)]
     locations: dict[str, int] = {}
-    stack: list[list] = []  # [pointer, is_object, next array index]
+    duplicates: list[int] = []
+    stack: list[list] = []  # [pointer, is_object, next array index, member names]
     key: tuple[str, int] | None = None  # Pending object member name and offset
     for match in _TOKEN.finditer(text):
         token = match.group()
@@ -76,11 +84,14 @@ def load_document(text: str, *, comments: bool = False) -> tuple[dict, dict[str,
             pointer, anchor = "", 0
         elif stack[-1][1]:
             pointer, anchor = f"{stack[-1][0]}/{key[0]}", key[1]
+            if key[0] in stack[-1][3]:
+                duplicates.append(bisect_right(line_breaks, anchor) + 1)
+            stack[-1][3].add(key[0])
             key = None
         else:
             pointer, anchor = f"{stack[-1][0]}/{stack[-1][2]}", match.start()
             stack[-1][2] += 1
         locations[pointer] = bisect_right(line_breaks, anchor) + 1
         if token in ("{", "["):
-            stack.append([pointer, token == "{", 0])
-    return data, locations
+            stack.append([pointer, token == "{", 0, set()])
+    return data, locations, duplicates

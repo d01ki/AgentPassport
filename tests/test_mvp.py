@@ -120,8 +120,9 @@ raise RuntimeError("source must never execute")
         self.assertEqual(result.findings, [])
         self.assertEqual({path for path, _ in result.diagnostics},
                          {".vscode/mcp.json", ".mcp.json"})
-        self.write(".vscode/mcp.json", '{"servers": {"docs": {}, "docs": {}}}')
-        self.assertEqual(len(scan(self.root).diagnostics), 2)
+        self.write(".vscode/mcp.json", '{"servers": {"docs": {}}}')
+        self.write(".mcp.json", '{"mcpServers": {"docs": {}, "docs": {}}}')
+        self.assertEqual([path for path, _ in scan(self.root).diagnostics], [".mcp.json"])
         for text in ('{"servers": {}} /* unterminated', '{"servers": {}} /*/'):
             self.write(".vscode/mcp.json", text)
             self.assertIn(".vscode/mcp.json", {path for path, _ in scan(self.root).diagnostics})
@@ -157,6 +158,27 @@ inline = { command = "SAMPLE_PRIVATE", enabled_tools = ["t"] }
         self.assertNotIn("SAMPLE_PRIVATE", render(result))
         self.write(".codex/config.toml", '[mcp_servers.docs]\ncommand = """\n[mcp_servers.docs]\n"""\n')
         self.assertEqual([f.location for f in scan(self.root).findings], ["/mcp_servers/docs"])
+
+    def test_vscode_duplicate_keys_use_last_value(self):
+        self.write(".vscode/mcp.json", """{
+  "servers": {
+    "docs": {"command": "SAMPLE_PRIVATE"},
+    "other": {"command": "x"},
+    "docs": {"url": "https://example.invalid/SAMPLE_PRIVATE"},
+  },
+  "nested": {"a": 1, "b": {"a": 2}},
+}
+""")
+        result = scan(self.root)
+        self.assertEqual(sorted((f.name, f.observation, f.location) for f in result.findings), [
+            ("docs", "URL接続", "5 行 · /servers/docs"),
+            ("other", "ローカルコマンド", "4 行 · /servers/other"),
+        ])
+        # Only the sibling repeat is reported; "a" in another object is not.
+        self.assertEqual(result.diagnostics, [
+            (".vscode/mcp.json", "重複キー（5 行）。VS Code と同じく後の値を採用"),
+        ])
+        self.assertNotIn("SAMPLE_PRIVATE", render(result))
 
     def test_hostile_jsonc_is_rejected(self):
         # Regression guard: this input took minutes when each unterminated
