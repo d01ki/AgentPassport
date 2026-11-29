@@ -1,0 +1,5 @@
+[mcp_servers.docs]
+command = "python3"
+args = ["demo.py"]
+enabled_tools = ["read_document"]
+disabled_tools = ["write_document"]
