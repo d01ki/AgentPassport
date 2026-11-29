@@ -55,28 +55,32 @@ def load_document(text: str, *, comments: bool = False) -> tuple[dict, dict[str,
     if not isinstance(data, dict):
         raise ValueError
 
-    tokens = (match for match in _TOKEN.finditer(text) if not match.group().isspace())
+    # Iterative walk over the already-validated token stream: nesting accepted
+    # by the C decoder can exceed Python's recursion limit.
     line_breaks = [match.end() for match in re.finditer(r"\r\n|\r|\n", text)]
-    locations = {}
-
-    def read(pointer: str, token: re.Match, anchor: int) -> None:
+    locations: dict[str, int] = {}
+    stack: list[list] = []  # [pointer, is_object, next array index]
+    key: tuple[str, int] | None = None  # Pending object member name and offset
+    for match in _TOKEN.finditer(text):
+        token = match.group()
+        if token.isspace() or token in (",", ":"):
+            continue
+        if token in ("}", "]"):
+            stack.pop()
+            continue
+        if stack and stack[-1][1] and key is None:
+            name = json.loads(token).replace("~", "~0").replace("/", "~1")
+            key = (name, match.start())
+            continue
+        if not stack:
+            pointer, anchor = "", 0
+        elif stack[-1][1]:
+            pointer, anchor = f"{stack[-1][0]}/{key[0]}", key[1]
+            key = None
+        else:
+            pointer, anchor = f"{stack[-1][0]}/{stack[-1][2]}", match.start()
+            stack[-1][2] += 1
         locations[pointer] = bisect_right(line_breaks, anchor) + 1
-        if token.group() == "{":
-            key = next(tokens)
-            while key.group() != "}":
-                name = json.loads(key.group()).replace("~", "~0").replace("/", "~1")
-                next(tokens)  # Colon
-                read(f"{pointer}/{name}", next(tokens), key.start())
-                separator = next(tokens)
-                key = next(tokens) if separator.group() == "," else separator
-        elif token.group() == "[":
-            item = next(tokens)
-            index = 0
-            while item.group() != "]":
-                read(f"{pointer}/{index}", item, item.start())
-                separator = next(tokens)
-                item = next(tokens) if separator.group() == "," else separator
-                index += 1
-
-    read("", next(tokens), 0)
+        if token in ("{", "["):
+            stack.append([pointer, token == "{", 0])
     return data, locations

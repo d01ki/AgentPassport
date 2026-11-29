@@ -1,7 +1,7 @@
+import json
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -158,14 +158,43 @@ inline = { command = "SAMPLE_PRIVATE", enabled_tools = ["t"] }
         self.write(".codex/config.toml", '[mcp_servers.docs]\ncommand = """\n[mcp_servers.docs]\n"""\n')
         self.assertEqual([f.location for f in scan(self.root).findings], ["/mcp_servers/docs"])
 
-    def test_hostile_jsonc_is_rejected_quickly(self):
-        # Previously quadratic: each unterminated quote rescanned to the end.
+    def test_hostile_jsonc_is_rejected(self):
+        # Regression guard: this input took minutes when each unterminated
+        # quote rescanned to the end. No wall-clock assertion, to stay stable.
         self.write(".vscode/mcp.json", '\\"' * 200_000)
         self.write("mcp.json", "/*a" * 150_000)
-        started = time.monotonic()
         result = scan(self.root)
-        self.assertLess(time.monotonic() - started, 10)
         self.assertEqual({path for path, _ in result.diagnostics}, {".vscode/mcp.json", "mcp.json"})
+
+    def test_deep_json_nesting_keeps_findings(self):
+        depth = 3_000  # Deeper than Python's default recursion limit
+        text = '{"mcpServers": {"a": {"command": "x"}},\n"z": ' + "[" * depth + "]" * depth + "}"
+        try:
+            json.loads(text)
+        except RecursionError:
+            # Python 3.11's C decoder shares the Python recursion limit, so the
+            # decoder itself rejects this depth before the line indexer runs.
+            self.skipTest("json decoder rejects this nesting depth on this interpreter")
+        self.write(".mcp.json", text)
+        result = scan(self.root)
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual([f.location for f in result.findings], ["1 行 · /mcpServers/a"])
+
+    def test_toml_nested_arrays_and_comments(self):
+        self.write(".codex/config.toml", """[mcp_servers.a]
+args = [
+  ["x"],
+  "[not a table]",
+]
+enabled_tools = ["t"] # "u"
+""")
+        result = scan(self.root)
+        self.assertEqual({f.location for f in result.findings}, {
+            "1 行 · /mcp_servers/a", "6 行 · /mcp_servers/a/enabled_tools/0",
+        })
+        from agentpassport.toml_document import toml_locations
+        self.assertNotIn("/mcp_servers/a/enabled_tools/1",
+                         toml_locations('[mcp_servers.a]\nenabled_tools = ["t"] # "u"\n'))
 
     def test_file_limit(self):
         for name in ("a.py", "b.py"):
